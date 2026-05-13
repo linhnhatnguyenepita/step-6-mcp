@@ -1,0 +1,50 @@
+{
+  "compilerOptions": {
+    // ── Target & module: Node >= 24 ESM ──────────────────────────────────────
+    // ES2023 covers everything Node 24 ships natively; NodeNext keeps the
+    // project's existing convention of `.js` extensions on relative imports
+    // (TypeScript rewrites the path resolution but emits the literal as-is).
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+
+    // ── Strictness: full strict + the two flags strict doesn't enable ───────
+    // noUncheckedIndexedAccess: arr[i] is T | undefined — forces real checks
+    //   on SQLite row[0] / NDJSON parsing / env vars, where assumptions broke
+    //   silently in the JS version.
+    // exactOptionalPropertyTypes: `{ foo?: string }` is NOT assignable from
+    //   `{ foo: undefined }` — prevents the subtle Ollama spread-vs-omit bug
+    //   in agent.js where `tool_calls` was conditionally added to the
+    //   assistant message.
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noPropertyAccessFromIndexSignature": false,
+
+    // ── Module interop ───────────────────────────────────────────────────────
+    // verbatimModuleSyntax forces `import type` for type-only imports, which
+    // keeps the emitted JS clean of dead imports under NodeNext.
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+
+    // ── Emit ─────────────────────────────────────────────────────────────────
+    "outDir": "dist",
+    "rootDir": "src",
+    "declaration": false,
+    "sourceMap": true,
+    "removeComments": false,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+
+    // ── Types ────────────────────────────────────────────────────────────────
+    "types": ["node"]
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["node_modules", "dist", "docs"]
+}
