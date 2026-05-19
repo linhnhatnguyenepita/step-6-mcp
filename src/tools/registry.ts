@@ -1,4 +1,5 @@
-import { z, type ZodTypeAny } from 'zod'
+import { Type, type Static, type TSchema } from '@sinclair/typebox'
+import { Value } from '@sinclair/typebox/value'
 import { readFile } from 'node:fs/promises'
 import { join, resolve, normalize } from 'node:path'
 
@@ -11,9 +12,9 @@ const DOCS_DIR = resolve(process.cwd(), 'docs')
  *   - `toolDefinitions` is the Ollama-side function-calling schema (the LLM
  *     reads this to decide which tool to invoke).
  *   - `argSchemas` are the runtime contracts the LLM's argument blob must
- *     satisfy — the LLM is untrusted, so EVERY call goes through Zod.
+ *     satisfy — the LLM is untrusted, so EVERY call goes through Typebox.
  *   - `implementations` are the actual functions, each typed against the
- *     Zod-inferred input shape so the boundary is the only `unknown` site.
+ *     Typebox-inferred input shape so the boundary is the only `unknown` site.
  */
 
 // ── Tool name union — drives both definition and implementation tables ─────
@@ -89,13 +90,13 @@ export const toolDefinitions: readonly OllamaFunctionToolDefinition[] = [
   },
 ] as const
 
-// ── Schémas Zod pour valider les arguments du LLM ───────────────────────────
-const getWeatherSchema = z.object({ city: z.string().min(1) })
-const calculatorSchema = z.object({ expression: z.string().min(1) })
-const getDatetimeSchema = z.object({}).passthrough()
-const readLocalFileSchema = z.object({ filename: z.string().min(1) })
+// ── Schémas Typebox pour valider les arguments du LLM ───────────────────────
+const getWeatherSchema = Type.Object({ city: Type.String({ minLength: 1 }) })
+const calculatorSchema = Type.Object({ expression: Type.String({ minLength: 1 }) })
+const getDatetimeSchema = Type.Object({}, { additionalProperties: true })
+const readLocalFileSchema = Type.Object({ filename: Type.String({ minLength: 1 }) })
 
-const argSchemas: Record<ToolName, ZodTypeAny> = {
+const argSchemas: Record<ToolName, TSchema> = {
   get_weather: getWeatherSchema,
   calculator: calculatorSchema,
   get_datetime: getDatetimeSchema,
@@ -103,14 +104,14 @@ const argSchemas: Record<ToolName, ZodTypeAny> = {
 }
 
 // ── Implémentations ──────────────────────────────────────────────────────────
-async function getWeather(args: z.infer<typeof getWeatherSchema>): Promise<string> {
+async function getWeather(args: Static<typeof getWeatherSchema>): Promise<string> {
   const url = `https://wttr.in/${encodeURIComponent(args.city)}?format=%C+%t+%h+humidité`
   const res = await fetch(url, { signal: AbortSignal.timeout(5000) })
   if (!res.ok) throw new Error(`Météo indisponible pour ${args.city}`)
   return await res.text()
 }
 
-function calculator(args: z.infer<typeof calculatorSchema>): string {
+function calculator(args: Static<typeof calculatorSchema>): string {
   // On évalue uniquement des expressions mathématiques pures
   // Sécurité : on rejette tout ce qui n'est pas des chiffres et opérateurs math
   const safe = /^[\d\s+\-*/().^%,a-z]+$/i
@@ -137,7 +138,7 @@ function getDatetime(): string {
   return new Date().toLocaleString('fr-FR', { timeZone: 'Europe/Paris' })
 }
 
-async function readLocalFile(args: z.infer<typeof readLocalFileSchema>): Promise<string> {
+async function readLocalFile(args: Static<typeof readLocalFileSchema>): Promise<string> {
   // Sécurité : path traversal — on s'assure que le fichier est dans ./docs
   const target = normalize(join(DOCS_DIR, args.filename))
   if (!target.startsWith(DOCS_DIR + '/') && target !== DOCS_DIR) {
@@ -148,19 +149,24 @@ async function readLocalFile(args: z.infer<typeof readLocalFileSchema>): Promise
 }
 
 // Implementations are keyed by tool name; the runtime contract is that
-// `argSchemas[name]` parses successfully → `implementations[name]` accepts
-// the parsed value. The Zod parse result is `unknown`-shaped here at the
-// boundary (`executeTool`), but each impl narrows it via its own schema.
+// `argSchemas[name]` validates successfully → `implementations[name]` accepts
+// the validated value. The Typebox check result is `unknown`-shaped here at
+// the boundary (`executeTool`), but each impl narrows it via its own schema.
 type ToolImpl = (args: unknown) => unknown | Promise<unknown>
 const implementations: Record<ToolName, ToolImpl> = {
-  get_weather: (args) => getWeather(args as z.infer<typeof getWeatherSchema>),
-  calculator: (args) => calculator(args as z.infer<typeof calculatorSchema>),
+  get_weather: (args) => getWeather(args as Static<typeof getWeatherSchema>),
+  calculator: (args) => calculator(args as Static<typeof calculatorSchema>),
   get_datetime: () => getDatetime(),
-  read_local_file: (args) => readLocalFile(args as z.infer<typeof readLocalFileSchema>),
+  read_local_file: (args) => readLocalFile(args as Static<typeof readLocalFileSchema>),
 }
 
 function isKnownTool(name: string): name is ToolName {
   return name in argSchemas
+}
+
+function formatErrors(schema: TSchema, value: unknown): string {
+  const errors = [...Value.Errors(schema, value)]
+  return errors.map((e) => `${e.path || '/'}: ${e.message}`).join('; ')
 }
 
 // ── Exécuteur principal ──────────────────────────────────────────────────────
@@ -168,11 +174,10 @@ export async function executeTool(name: string, rawArgs: unknown): Promise<unkno
   if (!isKnownTool(name)) throw new Error(`Tool inconnu: ${name}`)
 
   const schema = argSchemas[name]
-  // Validation Zod des arguments fournis par le LLM
-  const parsed = schema.safeParse(rawArgs)
-  if (!parsed.success) {
-    throw new Error(`Arguments invalides pour ${name}: ${parsed.error.message}`)
+  // Validation Typebox des arguments fournis par le LLM
+  if (!Value.Check(schema, rawArgs)) {
+    throw new Error(`Arguments invalides pour ${name}: ${formatErrors(schema, rawArgs)}`)
   }
 
-  return implementations[name](parsed.data)
+  return implementations[name](rawArgs)
 }
